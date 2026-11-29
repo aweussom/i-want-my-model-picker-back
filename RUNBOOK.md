@@ -7,6 +7,22 @@ Measured 2026-11-25 on the work tenant, one run each:
 - Small multi-turn task with a hidden test file: 16 of 16 checks in 2 turns, 50 s on `Gpt_5_6_Reasoning`, 55 s on `Gpt_62_Sol_Reasoning`.
 - A real fix in another repo, 64k character prompt: 1 turn, 70 s, its checks passed.
 
+I measured this on 2026-11-27 with the bench below, one run on `Gpt_62_Sol_Reasoning`: 7 of 7 stages, 38 of 38 checks, 5 minutes, 7 requests, 15 Copilot chats, no failed SEARCH blocks, no retries. The prompt grew from 12k to 35k characters over the 7 turns. Before the driver read the raw stream, the same bench broke at stage 4. See `[word]:` in [docs/FINDINGS.md](docs/FINDINGS.md).
+
+## The bench
+
+`bench/aider-long/` is a 7-turn aider session with hidden tests. The task is a small log query tool, `logq.py`, one step per turn: from parsing a line to a CLI with gzip input and JSON output. Each turn is one aider call with `--message-file` and `--restore-chat-history`, so the history grows like a real session. `--auto-test` runs the hidden tests for the steps so far and feeds failures back. The model sees the test output, never the test files. The reference solution in `reference/` passes all 38 checks.
+
+With the API running:
+
+```powershell
+python bench/aider-long/run.py --model Gpt_62_Sol_Reasoning
+```
+
+It checks `/health` and `/v1/models` first and refuses a model without an entry in `api/aider.model.metadata.json`. Each run gets a fresh git repo under `%TEMP%\aider-long\`. Per stage it writes time, main-model requests, Copilot chats, SEARCH blocks that did not match, whether aider hit its 3-retry cap, and the test result to `bench/aider-long/results.jsonl`, which is gitignored. Chats minus requests is one commit message per commit, plus any history summaries. Prompt sizes per request are in the server log.
+
+A run uses at least 14 Copilot chats.
+
 ## Start
 
 Sign in once per profile (`npm run signin`, see [api/README.md](api/README.md)). Then, from `api/`:

@@ -374,10 +374,58 @@ SignalR over WebSocket. The client sends a `type: 4` invocation to
 }]}
 ```
 
-Replies arrive as `type: 1` frames whose text is **cumulative**, not incremental,
+Replies arrive twice, both as `type: 1` frames.
+
+The raw stream. One frame opens a cursor into a bot message and carries the
+first chunk as that message's `text`:
+
+```json
+{"cursor": {"j": "$['<messageId>'].adaptiveCards[0].body[0].text", "p": -1},
+ "messages": [{"author": "bot", "messageId": "<messageId>", "contentOrigin": "DeepLeo", "text": "```"}]}
+```
+
+After that, `writeAtCursor` frames append deltas:
+`{"writeAtCursor": "text\ndef f() -> list[Record]:\n", "references": {}, "nonce": "…"}`.
+Only `p: -1` (append) has turned up so far.
+
+The processed copy. `messages[].text`, sent again in full while the stream runs,
+with `isLastUpdate: true` on the last one, and once more in the `type: 2` close.
+Same text in the adaptive card and in `result.message`. It is cumulative,
 so the driver tracks the longest prefix per message id and yields only the tail.
+Copilot edits this copy - see the next section. The driver takes a streamed reply
+from the raw stream and uses the processed copy only for a message that never
+streamed.
+
 Bot messages with `messageType: "Progress"` are chatter; the real answer has no
 `messageType` at all and carries `contentOrigin: "DeepLeo"`.
+
+### `[word]:` disappears from the processed copy
+
+Measured 2026-11-27 on GPT-6.2 Sol, one probe, frames captured with
+`COPILOT_FRAME_DUMP`. The model was asked to repeat six lines exactly:
+
+| line | processed copy |
+|---|---|
+| `def f() -> list[Record]:` and `    return 1` | `def f() -> listreturn 1` |
+| `def g() -> dict[str, int]:` | unchanged |
+| `[label]: something` | `something` |
+| `value = table[key]: not python, just text` | `value = tablenot python, just text` |
+
+`[word]:` goes, together with the whitespace after it - newline and indent
+included. Inside a code fence too. `[str, int]:` survives. Looks like a Markdown
+link reference definition rule run over the reply; I have not pinned down the
+exact pattern. The raw stream has every line intact. The input side is fine:
+asked to spell the line with a space between characters, the model wrote
+`[ R e c o r d ] :` and counted one `[`.
+
+It showed up in aider. Any Python type hint like `-> list[X]:` breaks. Stage 4
+of `bench/aider-long` asks for `filter_records(...) -> list[Record]`, and the
+file ended with a SyntaxError. aider fed the error back three times; the model
+wrote the line again each time and got the same broken line back. Its fix came
+out with identical SEARCH and REPLACE sides.
+
+The aider results from 2026-11-25 in RUNBOOK.md were taken on the processed
+copy. I assume nothing in them hit the pattern.
 
 ### Image attachments
 

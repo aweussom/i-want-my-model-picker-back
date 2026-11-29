@@ -31,3 +31,6 @@ package-lock.json
 
 # Agent instructions: local only, the repo is public.
 CLAUDE.md
+
+# aider-long bench results: local until reviewed
+bench/aider-long/results.jsonl

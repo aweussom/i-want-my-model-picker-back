@@ -37,6 +37,19 @@ read that before proposing anything structural.
   there at all. That is a separate investigation, and possibly a better one to
   publish from.
 
+- **A failed streamed turn answers 200.** `server.js` writes `[error: ...]` into
+  the SSE content and ends the stream normally, so aider takes the error as
+  model output. It should end with a status or an error the client sees as one.
+
+- **`cleanup-tests.js --api-chats` deletes only some chats.** 2026-11-27: 11 of
+  36 on the first pass, 2 of 25 on the second. The others report "still listed
+  after delete". Not looked into.
+
+- **aider-long has one run per state.** Repeat it, 3 runs on
+  `Gpt_62_Sol_Reasoning` and 3 on `Gpt_6_Sol_Chat`, before quoting it as a
+  rate. A longer variant (15+ turns) would show where the history summaries
+  start to cost.
+
 - `api/src/driver.js` has no cancel path into the browser. `/v1/cancel` sets a flag that
   stops the generator, but Copilot keeps generating in the page. Wire it to the
   stop button.
