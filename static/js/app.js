@@ -586,6 +586,10 @@ async function sendMessage() {
                     if (!line.startsWith('data: ')) continue;
                     const data = line.slice(6);
                     if (data === '[DONE]') continue;
+                    let parsedError = null;
+                    try { parsedError = JSON.parse(data).error || null; } catch {}
+                    // The server ends a turn that failed mid-stream with an error event.
+                    if (parsedError) throw new Error(parsedError.message || 'stream failed');
                     try {
                         const chunk = JSON.parse(data);
                         const d = chunk.choices?.[0]?.delta || {};

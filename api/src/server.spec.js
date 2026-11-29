@@ -93,4 +93,71 @@ check('done chunk terminates the stream', () => {
   assert.equal(JSON.parse(out.split('\n')[0].slice(6)).choices[0].finish_reason, 'stop');
 });
 
-console.log(`\n${passed} checks passed${process.exitCode ? ', WITH FAILURES' : ''}`);
+// Streamed failures, through the real HTTP handler with a fake driver. Until
+// 2026-11-29 both failure cases answered 200 with "[error: ...]" as content,
+// which aider took as model output.
+const http = require('node:http');
+const { createServer } = require('./server.js');
+
+const fakeDriver = (gen) => ({
+  menu: null, defaultTone: 'Gpt_62_Sol_Reasoning', ready: true,
+  currentConversationId: () => null,
+  prompt: gen,
+});
+
+const streamRequest = (driver) => new Promise((resolve, reject) => {
+  delete process.env.COPILOT_HISTORY;   // fresh=false: nothing goes into the chat ledger
+  const server = createServer(driver).listen(0, '127.0.0.1', () => {
+    const body = JSON.stringify({ model: 'Gpt_62_Sol_Reasoning', stream: true,
+      messages: [{ role: 'user', content: 'hi' }] });
+    const req = http.request({ host: '127.0.0.1', port: server.address().port, method: 'POST',
+      path: '/v1/chat/completions', headers: { 'Content-Type': 'application/json' } }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => { server.close(); resolve({ status: res.statusCode, type: res.headers['content-type'], text }); });
+    });
+    req.on('error', (e) => { server.close(); reject(e); });
+    req.end(body);
+  });
+});
+
+const asyncCheck = async (name, fn) => {
+  try { await fn(); console.log(`  ok   ${name}`); passed++; }
+  catch (e) { console.log(`  FAIL ${name}\n       ${e.message}`); process.exitCode = 1; }
+};
+
+(async () => {
+  console.log('streamed failures');
+  const quiet = console.log;
+  console.log = () => {};   // the server logs each failure; keep the spec output readable
+  let early, late, clean;
+  try {
+    early = await streamRequest(fakeDriver(async function* () { throw new Error('browser has been closed'); }));
+    late = await streamRequest(fakeDriver(async function* () {
+      yield { kind: 'text', value: 'def f(' };
+      throw new Error('no completion frame before timeout');
+    }));
+    clean = await streamRequest(fakeDriver(async function* () { yield { kind: 'text', value: 'OK' }; }));
+  } finally {
+    console.log = quiet;
+  }
+  await asyncCheck('failure before any output is a 502 with the message', async () => {
+    assert.equal(early.status, 502);
+    assert.equal(JSON.parse(early.text).error.message, 'browser has been closed');
+  });
+  await asyncCheck('failure after output ends with an error event and no [DONE]', async () => {
+    assert.equal(late.status, 200);
+    const events = late.text.split('\n\n').filter(Boolean).map((e) => e.slice(6));
+    assert.equal(JSON.parse(events[0]).choices[0].delta.content, 'def f(');
+    assert.equal(JSON.parse(events[events.length - 1]).error.message, 'no completion frame before timeout');
+    assert.ok(!late.text.includes('[DONE]'));
+    assert.ok(!late.text.includes('[error:'), 'error text leaked into content');
+  });
+  await asyncCheck('a clean turn still streams and ends with [DONE]', async () => {
+    assert.equal(clean.status, 200);
+    assert.match(clean.type, /text\/event-stream/);
+    assert.ok(clean.text.includes('"content":"OK"'));
+    assert.ok(clean.text.trim().endsWith('data: [DONE]'));
+  });
+  console.log(`\n${passed} checks passed${process.exitCode ? ', WITH FAILURES' : ''}`);
+})();

@@ -210,6 +210,14 @@ function sseChunk(delta, model, { done = false, reasoning = false } = {}) {
   return `data: ${JSON.stringify(chunk)}\n\n` + (done ? 'data: [DONE]\n\n' : '');
 }
 
+// Mid-stream failure, after the 200 has gone out. No [DONE] follows. aider's
+// litellm raises APIConnectionError with the message on it; a failure before
+// any output (the 502) raises BadGatewayError [OBSERVED 2026-11-29, fake
+// driver, litellm from aider 0.86.2].
+function sseError(message) {
+  return `data: ${JSON.stringify({ error: { message, type: 'upstream_error' } })}\n\n`;
+}
+
 const json = (res, code, obj) => {
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
@@ -395,23 +403,41 @@ function createServer(driver) {
         : '';
 
       if (body.stream) {
-        res.writeHead(200, {
+        // The 200 goes out with the first event, not before. A turn that fails
+        // before Copilot said anything then answers 502 like the non-streamed
+        // path. Writing the error into the content, as this did until
+        // 2026-11-29, handed it to aider as model output with a 200.
+        const sseHeaders = {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
           'X-Device': tone,
-        });
-        if (notice) res.write(sseChunk(notice, tone, { reasoning: true }));
+        };
         try {
           for await (const ev of driver.prompt(prompt, { tone, images: uris, ...promptOptions })) {
+            if (!res.headersSent) {
+              res.writeHead(200, sseHeaders);
+              if (notice) res.write(sseChunk(notice, tone, { reasoning: true }));
+            }
             res.write(sseChunk(ev.value, tone, { reasoning: ev.kind === 'reasoning' }));
           }
-          if (promptOptions.fresh) recordApiChat(driver, tone);
         } catch (e) {
-          console.log(`[server] ERROR: streamed turn failed: ${e.message}`);
-          res.write(sseChunk(`\n[error: ${e.message}]`, tone));
           if (promptOptions.fresh) recordApiChat(driver, tone);
+          if (!res.headersSent) {
+            console.log(`[server] ERROR: streamed turn failed before any output, answering 502: ${e.message}`);
+            return json(res, 502, { error: { message: e.message, type: 'upstream_error' } });
+          }
+          // Too late for a status. An error event with no [DONE] after it is
+          // what the OpenAI SDKs raise on, so the client sees a failure.
+          console.log(`[server] ERROR: streamed turn failed after output started, ending with an error event: ${e.message}`);
+          res.write(sseError(e.message));
+          return void res.end();
         }
+        if (!res.headersSent) {
+          res.writeHead(200, sseHeaders);
+          if (notice) res.write(sseChunk(notice, tone, { reasoning: true }));
+        }
+        if (promptOptions.fresh) recordApiChat(driver, tone);
         res.write(sseChunk('', tone, { done: true }));
         return void res.end();
       }
@@ -440,7 +466,7 @@ function createServer(driver) {
   });
 }
 
-module.exports = { createServer, resolveTone, lastUserMessage, flattenMessages, extractImages, sseChunk };
+module.exports = { createServer, resolveTone, lastUserMessage, flattenMessages, extractImages, sseChunk, sseError };
 
 // Run standalone: node src/server.js
 if (require.main === module) {
