@@ -33,12 +33,20 @@ const WEB_ROOT = path.join(__dirname, '..', '..');
 // sit between the account owner's real chats [OBSERVED 2026-11-25].
 const API_CHATS_LEDGER = path.join(__dirname, '..', '.api-chats.jsonl');
 
+let lastRecordedChatId = null;
 function recordApiChat(driver, tone) {
   const id = driver.currentConversationId();
   if (!id) {
     console.log('[server] WARNING: no conversation id after the answer; this chat is not in the ledger and cleanup will miss it');
     return;
   }
+  if (id === lastRecordedChatId) {
+    // A fresh turn that failed before Copilot made a chat leaves the driver on
+    // the previous one (seen 2026-11-27 after the browser died): nothing new to record.
+    console.log(`[server] conversation id ${id} is the one already recorded; this turn made no new chat`);
+    return;
+  }
+  lastRecordedChatId = id;
   const line = JSON.stringify({ id, tone, at: new Date().toISOString() });
   try {
     fs.appendFileSync(API_CHATS_LEDGER, line + '\n');
@@ -400,6 +408,7 @@ function createServer(driver) {
           }
           if (promptOptions.fresh) recordApiChat(driver, tone);
         } catch (e) {
+          console.log(`[server] ERROR: streamed turn failed: ${e.message}`);
           res.write(sseChunk(`\n[error: ${e.message}]`, tone));
           if (promptOptions.fresh) recordApiChat(driver, tone);
         }
@@ -421,6 +430,7 @@ function createServer(driver) {
           choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
         });
       } catch (e) {
+        console.log(`[server] ERROR: turn failed, answering 502: ${e.message}`);
         if (promptOptions.fresh) recordApiChat(driver, tone);
         return json(res, 502, { error: { message: e.message } });
       }

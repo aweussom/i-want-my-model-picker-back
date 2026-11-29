@@ -256,6 +256,7 @@ class CopilotDriver {
     this.ready = false;
     this._events = new EventQueue();
     this._uploads = new EventQueue();
+    this._resetStream();
     this._busy = Promise.resolve();          // serialises turns
     this._tmpdir = null;
   }
@@ -688,13 +689,27 @@ class CopilotDriver {
 
   _onFrame(payload) {
     if (typeof payload !== 'string') return;
+    // COPILOT_FRAME_DUMP=<file>: append every raw Chathub frame, for reading
+    // what Copilot sent before any of our parsing. Redaction runs on the line
+    // being written, not per parse branch (TODONT: "Redact credentials per
+    // parse branch"). Frames hold prompt and reply text: keep under captures/.
+    const dumpPath = process.env.COPILOT_FRAME_DUMP;
+    if (dumpPath) {
+      const redacted = payload.replace(/(Bearer\s+)[A-Za-z0-9._~+\/=-]+/gi, '$1<REDACTED>');
+      fsSync.appendFileSync(dumpPath, JSON.stringify({ t: new Date().toISOString(), payload: redacted }) + '\n');
+    }
     for (const record of splitRecords(payload)) {
       let parsed;
       try { parsed = JSON.parse(record); } catch { continue; }
       if (!parsed || typeof parsed !== 'object') continue;
 
       if (parsed.type === 1) {
-        for (const arg of parsed.arguments || []) this._harvest(arg && arg.messages);
+        for (const arg of parsed.arguments || []) {
+          if (!arg || typeof arg !== 'object') continue;
+          if (arg.cursor) this._openCursor(arg.cursor, arg.messages);
+          if (typeof arg.writeAtCursor === 'string') this._writeAtCursor(arg.writeAtCursor);
+          this._harvest(arg.messages);
+        }
       } else if (parsed.type === 2) {
         const item = parsed.item || {};
         this._harvest(item.messages);
@@ -709,6 +724,57 @@ class CopilotDriver {
     }
   }
 
+  // Two copies of the answer arrive. The raw stream: one frame opens a cursor
+  // into a bot message (its first chunk as message text), then writeAtCursor
+  // frames append deltas. The processed copy: messages[].text, sent again in
+  // full as the stream runs and at the end. Copilot's processing deletes
+  // "[word]:" and the whitespace after it, inside code fences too, so
+  // `def f() -> list[Record]:\n    return 1` arrives as `def f() -> listreturn 1`
+  // [observed 2026-11-27, captures/frames-bracket-colon.jsonl]. The raw stream
+  // has it intact, so a message that streamed is taken from the stream only.
+  _resetStream() {
+    this._rawText = new Map();     // messageId -> text from the raw stream
+    this._cursorId = null;         // message the next writeAtCursor appends to
+    this._warnedNoCursor = false;
+  }
+
+  _openCursor(cursor, messages) {
+    const idMatch = typeof cursor.j === 'string' ? cursor.j.match(/^\$\['([^']+)'\]/) : null;
+    if (!idMatch) {
+      console.log(`[driver] cursor without a message id (${JSON.stringify(cursor)}); `
+        + 'this answer comes from the processed copy, which drops "[word]:"');
+      this._cursorId = null;
+      return;
+    }
+    if (cursor.p !== -1) {
+      // Only append (p = -1) has been seen. Inserting elsewhere would need the
+      // position semantics, which are unknown: refuse to guess.
+      console.log(`[driver] cursor position p=${cursor.p} not understood; `
+        + 'this answer comes from the processed copy, which drops "[word]:"');
+      this._cursorId = null;
+      return;
+    }
+    const id = idMatch[1];
+    const opening = (Array.isArray(messages) ? messages : []).find((m) => m && m.messageId === id);
+    this._cursorId = id;
+    this._rawText.set(id, opening && typeof opening.text === 'string' ? opening.text : '');
+    if (this._rawText.get(id)) this._events.push({ kind: 'text', id, value: this._rawText.get(id) });
+  }
+
+  _writeAtCursor(delta) {
+    if (this._cursorId === null) {
+      if (!this._warnedNoCursor) {
+        this._warnedNoCursor = true;
+        console.log('[driver] writeAtCursor before any cursor; this answer comes from the '
+          + 'processed copy, which drops "[word]:"');
+      }
+      return;
+    }
+    const text = this._rawText.get(this._cursorId) + delta;
+    this._rawText.set(this._cursorId, text);
+    this._events.push({ kind: 'text', id: this._cursorId, value: text });
+  }
+
   _harvest(messages) {
     if (!Array.isArray(messages)) return;
     for (const m of messages) {
@@ -716,7 +782,9 @@ class CopilotDriver {
       if (PROGRESS_TYPES.has(m.messageType)) {
         this._events.push({ kind: 'progress', value: m.text });
       } else if (m.messageType == null || m.messageType === 'Chat') {
-        this._events.push({ kind: 'text', id: m.messageId || 'answer', value: m.text });
+        const id = m.messageId || 'answer';
+        if (this._rawText.has(id)) continue;   // streamed: the raw copy wins
+        this._events.push({ kind: 'text', id, value: m.text });
       }
     }
   }
@@ -905,6 +973,7 @@ class CopilotDriver {
       }
 
       this._events.clear();
+      this._resetStream();
 
       // Set the override every turn, not only on change: a full navigation
       // re-runs the userscript, which then starts from whatever localStorage

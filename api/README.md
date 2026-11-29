@@ -20,6 +20,8 @@ request. Aider needs it; [RUNBOOK.md](../RUNBOOK.md) has the rest. Those chats a
 logged to `.api-chats.jsonl`, and `node src/cleanup-tests.js --api-chats` deletes
 them. Stop the server first, both use the profile.
 `COPILOT_CHANNEL=chrome|msedge` pins the browser.
+`COPILOT_FRAME_DUMP=<file>` appends every raw Chathub frame to that file, bearer
+tokens redacted. Frames hold prompt and reply text, so put it under `captures/`.
 
 ## Layout
 

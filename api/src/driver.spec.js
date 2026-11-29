@@ -139,6 +139,47 @@ const reasonFor = ({ url = '', title = '', challenge = false, dialog = null }) =
   return CopilotDriver.prototype._composerLostReason.call(self);
 };
 
+// Frame sequence shaped like captures/frames-bracket-colon.jsonl (2026-11-27):
+// a cursor frame with the first chunk, writeAtCursor deltas, then the processed
+// copy in messages[].text with "[Record]:" and the whitespace after it deleted.
+console.log('raw stream over processed text');
+const RS = '\u001E';
+const ID = '2f467598-fe48-4a16-abd3-6e528116a8f9';
+const RAW = '```text\ndef f() -> list[Record]:\n    return 1\n```';
+const PROCESSED = '```text\ndef f() -> listreturn 1\n```';
+const frame = (obj) => JSON.stringify(obj) + RS;
+const bot = (text) => ({ author: 'bot', messageId: ID, contentOrigin: 'DeepLeo', text });
+const replay = (frames) => {
+  const d = new CopilotDriver();
+  for (const f of frames) d._onFrame(f);
+  const texts = d._events.items.filter((e) => e.kind === 'text');
+  return texts.length ? texts[texts.length - 1].value : null;
+};
+const streamed = [
+  frame({ type: 1, target: 'update', arguments: [{
+    cursor: { j: `$['${ID}'].adaptiveCards[0].body[0].text`, p: -1 }, messages: [bot('```')] }] }),
+  frame({ type: 1, target: 'update', arguments: [{ writeAtCursor: 'text\ndef f() -> list[Record]:\n' }] }),
+  frame({ type: 1, target: 'update', arguments: [{ writeAtCursor: '    return 1\n```' }] }),
+  frame({ type: 1, target: 'update', arguments: [{ isLastUpdate: true, messages: [bot(PROCESSED)] }] }),
+  frame({ type: 2, item: { messages: [bot(PROCESSED)], result: { value: 'Success' } } }),
+];
+check('a streamed answer keeps "[Record]:" and the newline after it', () =>
+  assert.equal(replay(streamed), RAW));
+check('text events only grow, so prompt() never re-emits the whole answer', () => {
+  const d = new CopilotDriver();
+  for (const f of streamed) d._onFrame(f);
+  const texts = d._events.items.filter((e) => e.kind === 'text').map((e) => e.value);
+  for (let i = 1; i < texts.length; i++) assert.ok(texts[i].startsWith(texts[i - 1]), `event ${i} does not extend event ${i - 1}`);
+});
+check('an answer that never streamed falls back to the processed copy', () =>
+  assert.equal(replay([streamed[4]]), PROCESSED));
+check('an unknown cursor position falls back instead of guessing', () => {
+  const odd = frame({ type: 1, target: 'update', arguments: [{
+    cursor: { j: `$['${ID}'].adaptiveCards[0].body[0].text`, p: 3 }, messages: [bot('```')] }] });
+  const log = console.log; console.log = () => {};
+  try { assert.equal(replay([odd, streamed[1], streamed[4]]), PROCESSED); } finally { console.log = log; }
+});
+
 const asyncCheck = async (name, fn) => {
   try { await fn(); console.log(`  ok   ${name}`); passed++; }
   catch (e) { console.log(`  FAIL ${name}\n       ${e.message}`); process.exitCode = 1; }
