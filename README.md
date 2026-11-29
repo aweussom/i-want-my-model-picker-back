@@ -55,6 +55,12 @@ npm run serve
 
 `GET /v1/models` lists what your account's menu offers. A model that is not on it gets a 400, not a quiet swap. Setup, images and profiles: [api/README.md](api/README.md). Running aider on it: [RUNBOOK.md](RUNBOOK.md).
 
+aider runs on it. A 7-turn session with hidden tests (`bench/aider-long`) passed 7 of 7 stages and 38 of 38 checks in 5 minutes - one run only, 27 November 2026.
+
+That was after a fix: Copilot rewrites the text of its replies, and one rewrite deletes `[word]:` with the whitespace after it, so `-> list[Record]:` in Python came back broken. The API now reads the raw stream, which has the text as the model wrote it.
+
+Details in [docs/FINDINGS.md](docs/FINDINGS.md).
+
 ## Security
 
 - `.profile/` holds live session cookies for the account you signed into. Committing it publishes your credentials. `.gitignore` excludes it.
