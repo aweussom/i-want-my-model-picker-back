@@ -23,6 +23,17 @@ It checks `/health` and `/v1/models` first and refuses a model without an entry 
 
 A run uses at least 14 Copilot chats.
 
+Measured 2026-11-30, 6 runs, alternating models:
+
+| model | runs | stages green | tests | time per run |
+|---|---|---|---|---|
+| `Gpt_62_Sol_Reasoning` | 3 | 7, 7, 6 | 38, 38, 33 of 38 | 317, 283, 237 s |
+| `Gpt_6_Sol_Chat` | 3 | 7, 7, 7 | 38 of 38 each | 312, 238, 246 s |
+
+No failed SEARCH blocks in any run. The one failure was not the model: stage 7 of the third GPT-6.2 run got Copilot's daily quota notice back as the answer (FINDINGS.md, "Model quotas").
+
+GPT-6.2 allows about 40 chats a day and 75 a week, which is under three bench runs. Use GPT-6 for bench runs; it has no meter.
+
 ## Start
 
 Sign in once per profile (`npm run signin`, see [api/README.md](api/README.md)). Then, from `api/`:

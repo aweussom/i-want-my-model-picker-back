@@ -41,10 +41,7 @@ read that before proposing anything structural.
   36 on the first pass, 2 of 25 on the second. The others report "still listed
   after delete". Not looked into.
 
-- **aider-long has one run per state.** Repeat it, 3 runs on
-  `Gpt_62_Sol_Reasoning` and 3 on `Gpt_6_Sol_Chat`, before quoting it as a
-  rate. A longer variant (15+ turns) would show where the history summaries
-  start to cost.
+- **Quotas.** GPT-6.2 Sol stops after about 40 chats a day, 75 a week [OBSERVED 2026-11-30, FINDINGS.md "Model quotas"]. Don't know when the daily meter resets, or if GPT-6 really has no limit or just no meter in the frame. Log `metering` per turn for a few days and compare.
 
 - `api/src/driver.js` has no cancel path into the browser. `/v1/cancel` sets a flag that
   stops the generator, but Copilot keeps generating in the page. Wire it to the

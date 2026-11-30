@@ -490,6 +490,34 @@ Instructions in an attachment are ignored unless the typed prompt vouches for th
 
 OneDrive as a live file did not get as far as measuring Copilot. I changed the END codeword in the synced folder; the OneDrive client had not uploaded it 30 minutes later. The local file had the new codeword, the icon said synced, the web copy was still old. Copilot gave the old codeword, which was correct for the cloud copy. For a harness the answer is the same either way: its edits go through that client, and there is no bound on the delay. Upload the file with each request instead.
 
+### Model quotas
+
+Seen 2026-11-30, on the work tenant. The sixth aider bench run of the morning ended with this as the model's answer:
+
+> You've used today's GPT 6.2 Sol access. You are now using Auto. GPT 6.2 Sol will be available again tomorrow.
+
+The tone on the wire was `Gpt_62_Sol_Reasoning`; the switch to Auto happens on Microsoft's side. Copilot says so plainly in the close frame (`type: 2`), the bot message has `turnState: "Failed"`, and `item.result` is:
+
+```json
+{"value": "OutOfCredits", "errorCode": "ModelQuotaExhausted",
+ "creditScenario": "Gpt62Sol", "modelId": "Gpt_62_Sol_Reasoning",
+ "message": "You've used today's GPT 6.2 Sol access. ..."}
+```
+
+`item.throttling.metering` has a remaining allowance per meter. On that turn:
+
+| meter | remaining |
+|---|---|
+| `GPT62SolQueryDaily` | 0 |
+| `GPT62SolQueryWeekly` | 35 |
+| `GPT61SolQueryDaily` / `Weekly` | 40 / 75 |
+| `ClaudeSonnet55QueryDaily` / `Weekly` | 80 / 150 |
+| `ClaudeOpusQueryDaily` | 40 |
+
+The day had used 40 GPT-6.2 chats (aider's commit messages count, they use the same tone), and the 41st was refused. So I read it as 40 a day and 75 a week, but the totals are not in the frame, only what is left. There is no meter for `Gpt_6_Sol_Chat`; 43 GPT-6 chats the same morning were not refused. The Claude meters are there although tenant policy gates those models. Reset time not known.
+
+Until this, the driver took the message text as the answer and the API returned it with a 200. Now a result other than `Success` is an error. `ModelQuotaExhausted` is a 429 with `type: insufficient_quota`, other failures stay 502. litellm retries a 429, and in full-history mode every retry is a new Copilot chat with the same refusal, so the server refuses that model itself for 10 minutes after one. `/health` shows the last `metering` it saw.
+
 ### Tools
 
 | Script | Job |

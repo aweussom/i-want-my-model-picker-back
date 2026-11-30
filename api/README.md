@@ -23,6 +23,12 @@ them. Stop the server first, both use the profile.
 `COPILOT_FRAME_DUMP=<file>` appends every raw Chathub frame to that file, bearer
 tokens redacted. Frames hold prompt and reply text, so put it under `captures/`.
 
+Failures: 400 for an unknown or gated model, 429 `insufficient_quota` when
+Copilot says the model's quota is used up (then refused locally for 10 minutes),
+502 for anything else that fails before output. A streamed turn that fails after
+output ends with an error event and no `[DONE]`. `/health` carries the last
+quota `metering` Copilot sent.
+
 ## Layout
 
 | File | Job |
