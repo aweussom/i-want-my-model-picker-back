@@ -150,8 +150,12 @@ function highestGptTone(tones = TONES) {
   return bestId || BROWSER_DEFAULT_TONE;
 }
 
-// What we ask for when the caller does not specify.
-const DEFAULT_TONE = highestGptTone();
+// What we ask for when the caller does not specify. Pinned, not the newest:
+// the newest (Gpt_62_Sol_Reasoning) has a quota of about 40 chats a day and 75
+// a week, and Gpt_6_Sol_Chat has no meter [OBSERVED 2026-11-30, FINDINGS.md
+// "Model quotas"]. Picking the best unmetered model automatically is in TODO.md.
+const PINNED_DEFAULT_TONE = 'Gpt_6_Sol_Chat';
+const DEFAULT_TONE = PINNED_DEFAULT_TONE;
 
 // Bot messages that are progress chatter rather than the answer. The real reply
 // arrives with no messageType at all and contentOrigin "DeepLeo".
@@ -820,13 +824,17 @@ class CopilotDriver {
   }
 
   /**
-   * The bottom entry of the account's own OpenAI menu group, as read by the
-   * userscript at start(). Falls back to the newest GPT in TONES when no menu
-   * was read, which start() logs as a warning. A personal account has no
-   * OpenAI group at all (2026-09-15), so it lands on the fallback too.
+   * PINNED_DEFAULT_TONE when the menu offers it (or no menu was read). When the
+   * menu dropped it: the bottom entry of the account's OpenAI menu group, with
+   * a warning every time, because that one may be rationed. Without a menu and
+   * without the pin there is the newest GPT in TONES, as before.
    */
   get defaultTone() {
-    return this.menuDefault || highestGptTone(TONES);
+    const offered = !this.availableTones || this.availableTones.includes(PINNED_DEFAULT_TONE);
+    if (offered) return PINNED_DEFAULT_TONE;
+    const fallback = this.menuDefault || highestGptTone(TONES);
+    console.warn(`[driver] WARNING: pinned default ${PINNED_DEFAULT_TONE} is not in the model menu; defaulting to ${fallback}, which may have a quota. Update PINNED_DEFAULT_TONE.`);
+    return fallback;
   }
 
   /**

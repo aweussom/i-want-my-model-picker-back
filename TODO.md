@@ -43,6 +43,8 @@ read that before proposing anything structural.
 
 - **Quotas.** GPT-6.2 Sol stops after about 40 chats a day, 75 a week [OBSERVED 2026-11-30, FINDINGS.md "Model quotas"]. Don't know when the daily meter resets, or if GPT-6 really has no limit or just no meter in the frame. Log `metering` per turn for a few days and compare.
 
+- **Determine the best model, with a loud fallback.** The API default is pinned to `Gpt_6_Sol_Chat` since 2026-11-30, because the newest GPT is rationed. Better: default to the newest model that has no meter in `throttling.metering`. Not only GPT: `highestGptTone()` looks at `Gpt_*` ids only, and a Microsoft MAI model showing up in the menu would be missed. Meter names (`GPT62SolQueryDaily`) do not map to tone ids (`Gpt_62_Sol_Reasoning`) by rule, so it needs a table in `driver.js` and a test that fails when a menu tone has no entry. When the choice cannot be made from data, before the first turn or with an unmapped tone, fall back to the pin and log a warning every time. Never fall back silently.
+
 - `api/src/driver.js` has no cancel path into the browser. `/v1/cancel` sets a flag that
   stops the generator, but Copilot keeps generating in the page. Wire it to the
   stop button.

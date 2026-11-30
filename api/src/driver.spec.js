@@ -58,9 +58,9 @@ check('upload recognised', () =>
   assert.ok(isUpload('https://substrate.office.com/m365Copilot/UploadFile')));
 
 console.log('tones');
-check('eight tones, and the newest GPT is what we request by default', () => {
+check('eight tones, and the unmetered GPT-6 is what we request by default', () => {
   assert.equal(Object.keys(TONES).length, 8);
-  assert.equal(DEFAULT_TONE, 'Gpt_62_Sol_Reasoning');
+  assert.equal(DEFAULT_TONE, 'Gpt_6_Sol_Chat');
   // Labels are aliases for resolveTone() now. Both the Sol menu text of Nov
   // 2026 and the older names must resolve.
   assert.ok(TONES.Gpt_5_6_Reasoning.labels.includes('GPT-5.6 Sol Think deeper'));
@@ -178,6 +178,22 @@ check('an unknown cursor position falls back instead of guessing', () => {
     cursor: { j: `$['${ID}'].adaptiveCards[0].body[0].text`, p: 3 }, messages: [bot('```')] }] });
   const log = console.log; console.log = () => {};
   try { assert.equal(replay([odd, streamed[1], streamed[4]]), PROCESSED); } finally { console.log = log; }
+});
+
+console.log('default tone');
+check('pinned default when the menu offers it', () => {
+  const d = new CopilotDriver();
+  d.availableTones = ['Magic', 'Gpt_6_Sol_Chat', 'Gpt_62_Sol_Reasoning'];
+  d.menuDefault = 'Gpt_62_Sol_Reasoning';
+  assert.equal(d.defaultTone, 'Gpt_6_Sol_Chat');
+});
+check('menu without the pin: the menu default, with a warning', () => {
+  const d = new CopilotDriver();
+  d.availableTones = ['Magic', 'Gpt_7_Chat'];
+  d.menuDefault = 'Gpt_7_Chat';
+  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(m);
+  try { assert.equal(d.defaultTone, 'Gpt_7_Chat'); } finally { console.warn = warn; }
+  assert.ok(warned.some((m) => m.includes('Gpt_6_Sol_Chat') && m.includes('not in the model menu')));
 });
 
 // The close frame of a turn on an exhausted model, trimmed from a capture of

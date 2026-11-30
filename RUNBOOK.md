@@ -16,7 +16,7 @@ I measured this on 2026-11-27 with the bench below, one run on `Gpt_62_Sol_Reaso
 With the API running:
 
 ```powershell
-python bench/aider-long/run.py --model Gpt_62_Sol_Reasoning
+python bench/aider-long/run.py --model Gpt_6_Sol_Chat
 ```
 
 It checks `/health` and `/v1/models` first and refuses a model without an entry in `api/aider.model.metadata.json`. Each run gets a fresh git repo under `%TEMP%\aider-long\`. Per stage it writes time, main-model requests, Copilot chats, SEARCH blocks that did not match, whether aider hit its 3-retry cap, and the test result to `bench/aider-long/results.jsonl`, which is gitignored. Chats minus requests is one commit message per commit, plus any history summaries. Prompt sizes per request are in the server log.
@@ -58,12 +58,14 @@ In the repo you want to work in:
 
 ```powershell
 $env:OPENAI_API_KEY = 'unused-local'
-aider --model openai/Gpt_62_Sol_Reasoning --weak-model openai/Gpt_62_Sol_Reasoning `
+aider --model openai/Gpt_6_Sol_Chat --weak-model openai/Gpt_6_Sol_Chat `
   --openai-api-base http://127.0.0.1:8791/v1 `
   --model-metadata-file <path to this repo>\api\aider.model.metadata.json `
   --max-chat-history-tokens 8192 `
   --edit-format diff --commit-language english
 ```
+
+GPT-6 because it has no quota meter; GPT-6.2 runs out after about 40 chats a day, and the weak model's commit messages count. Ask for `Gpt_62_Sol_Reasoning` by name when a task needs it.
 
 Add `--test-cmd "<your tests>" --auto-test` and aider feeds failures back to the model until they pass.
 

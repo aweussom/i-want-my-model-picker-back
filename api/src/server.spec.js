@@ -45,7 +45,7 @@ check('live menu: a TONES label still resolves when its id is offered', () =>
   assert.equal(resolveTone('GPT 6.2', DEFAULT_TONE, menu), 'Gpt_62_Sol_Reasoning'));
 check('live menu: a mode the menu dropped is refused', () =>
   assert.equal(resolveTone('Chat', DEFAULT_TONE, menu.filter((i) => i.id !== 'Chat')), null));
-check('the default is the newest GPT, not Auto', () => assert.equal(DEFAULT_TONE, 'Gpt_62_Sol_Reasoning'));
+check('the default is the unmetered GPT-6, not the rationed newest', () => assert.equal(DEFAULT_TONE, 'Gpt_6_Sol_Chat'));
 
 console.log('message extraction');
 check('plain string content', () =>
