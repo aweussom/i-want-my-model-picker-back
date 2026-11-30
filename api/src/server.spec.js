@@ -105,9 +105,9 @@ const fakeDriver = (gen) => ({
   prompt: gen,
 });
 
-const streamRequest = (driver) => new Promise((resolve, reject) => {
+const streamRequest = (driver, server = createServer(driver)) => new Promise((resolve, reject) => {
   delete process.env.COPILOT_HISTORY;   // fresh=false: nothing goes into the chat ledger
-  const server = createServer(driver).listen(0, '127.0.0.1', () => {
+  server.listen(0, '127.0.0.1', () => {
     const body = JSON.stringify({ model: 'Gpt_62_Sol_Reasoning', stream: true,
       messages: [{ role: 'user', content: 'hi' }] });
     const req = http.request({ host: '127.0.0.1', port: server.address().port, method: 'POST',
@@ -132,7 +132,10 @@ const asyncCheck = async (name, fn) => {
   console.log = () => {};   // the server logs each failure; keep the spec output readable
   let early, late, clean;
   try {
-    early = await streamRequest(fakeDriver(async function* () { throw new Error('browser has been closed'); }));
+    early = await streamRequest(fakeDriver(async function* () {
+      yield { kind: 'reasoning', value: 'Making it happen…\n' };   // progress lines do not count as output
+      throw new Error('browser has been closed');
+    }));
     late = await streamRequest(fakeDriver(async function* () {
       yield { kind: 'text', value: 'def f(' };
       throw new Error('no completion frame before timeout');
@@ -141,6 +144,32 @@ const asyncCheck = async (name, fn) => {
   } finally {
     console.log = quiet;
   }
+  // Quota: the first request reaches Copilot and gets a 429, the retry is
+  // refused here without a second Copilot chat.
+  let quotaCalls = 0;
+  const quotaDriver = fakeDriver(async function* () {
+    quotaCalls++;
+    const err = new Error("driver error: OutOfCredits: You've used today's GPT 6.2 Sol access.");
+    err.code = 'ModelQuotaExhausted';
+    throw err;
+  });
+  const quotaServer = createServer(quotaDriver);
+  let quota1, quota2;
+  console.log = () => {};
+  try {
+    quota1 = await streamRequest(quotaDriver, quotaServer);
+    quota2 = await streamRequest(quotaDriver, quotaServer);
+  } finally {
+    console.log = quiet;
+  }
+  await asyncCheck('quota exhausted is a 429 insufficient_quota', async () => {
+    assert.equal(quota1.status, 429);
+    assert.equal(JSON.parse(quota1.text).error.type, 'insufficient_quota');
+  });
+  await asyncCheck('a retry on the exhausted model does not reach Copilot', async () => {
+    assert.equal(quota2.status, 429);
+    assert.equal(quotaCalls, 1);
+  });
   await asyncCheck('failure before any output is a 502 with the message', async () => {
     assert.equal(early.status, 502);
     assert.equal(JSON.parse(early.text).error.message, 'browser has been closed');

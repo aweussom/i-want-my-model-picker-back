@@ -712,10 +712,20 @@ class CopilotDriver {
         }
       } else if (parsed.type === 2) {
         const item = parsed.item || {};
-        this._harvest(item.messages);
+        if (item.throttling && item.throttling.metering) {
+          this.metering = { at: new Date().toISOString(), meters: item.throttling.metering };
+        }
         const result = item.result || {};
+        // A failed turn still carries a bot message: Copilot's explanation, e.g.
+        // "You've used today's GPT 6.2 Sol access. You are now using Auto."
+        // with result OutOfCredits / ModelQuotaExhausted [observed 2026-11-30].
+        // Harvesting it handed that sentence to aider as the model's answer, so
+        // a failed result is an error and its message text is not an answer.
         if (result.value && result.value !== 'Success') {
-          this._events.push({ kind: 'error', value: `${result.value}: ${result.message}` });
+          console.log(`[driver] turn failed upstream: ${result.value} ${result.errorCode || ''} ${result.message || ''}`);
+          this._events.push({ kind: 'error', value: `${result.value}: ${result.message}`, code: result.errorCode || result.value });
+        } else {
+          this._harvest(item.messages);
         }
         this._events.push({ kind: 'done' });
       } else if (parsed.type === 3) {
@@ -1102,7 +1112,11 @@ class CopilotDriver {
             yield { kind: 'reasoning', value: `${ev.value}\n` };
           }
         } else if (ev.kind === 'error') {
-          if (!gotAnswer) throw new Error(`driver error: ${ev.value}`);
+          // Thrown even after text went out: the server then ends the stream
+          // with an error event, so the client never takes it as complete.
+          const err = new Error(`driver error: ${ev.value}`);
+          err.code = ev.code;
+          throw err;
         } else if (ev.kind === 'done') {
           return;
         }

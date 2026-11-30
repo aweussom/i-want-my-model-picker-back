@@ -180,6 +180,29 @@ check('an unknown cursor position falls back instead of guessing', () => {
   try { assert.equal(replay([odd, streamed[1], streamed[4]]), PROCESSED); } finally { console.log = log; }
 });
 
+// The close frame of a turn on an exhausted model, trimmed from a capture of
+// 2026-11-30. Until then its message reached aider as the model's answer.
+console.log('failed turn result');
+const QUOTA_MSG = "You've used today's GPT 6.2 Sol access. You are now using Auto. GPT 6.2 Sol will be available again tomorrow.";
+const outOfCredits = frame({ type: 2, item: {
+  messages: [{ author: 'user', text: 'hi' }, { ...bot(QUOTA_MSG), turnState: 'Failed' }],
+  throttling: { metering: { GPT62SolQueryDaily: { remainingAllowance: 0 }, GPT62SolQueryWeekly: { remainingAllowance: 35 } } },
+  result: { value: 'OutOfCredits', message: QUOTA_MSG, errorCode: 'ModelQuotaExhausted', modelId: 'Gpt_62_Sol_Reasoning' } } });
+check('quota exhausted: an error event with the code, and no text', () => {
+  const d = new CopilotDriver();
+  const log = console.log; console.log = () => {};
+  try { d._onFrame(outOfCredits); } finally { console.log = log; }
+  const kinds = d._events.items.map((e) => e.kind);
+  assert.deepEqual(kinds, ['error', 'done']);
+  assert.equal(d._events.items[0].code, 'ModelQuotaExhausted');
+});
+check('metering is kept for /health', () => {
+  const d = new CopilotDriver();
+  const log = console.log; console.log = () => {};
+  try { d._onFrame(outOfCredits); } finally { console.log = log; }
+  assert.equal(d.metering.meters.GPT62SolQueryWeekly.remainingAllowance, 35);
+});
+
 const asyncCheck = async (name, fn) => {
   try { await fn(); console.log(`  ok   ${name}`); passed++; }
   catch (e) { console.log(`  FAIL ${name}\n       ${e.message}`); process.exitCode = 1; }

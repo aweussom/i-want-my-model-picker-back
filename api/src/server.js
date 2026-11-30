@@ -244,7 +244,15 @@ async function serveStatic(res, filePath) {
   }
 }
 
+// After Copilot says a model's quota is used up, refuse that model here for a
+// while instead of asking again. litellm retries a 429 with backoff, and every
+// retry in full-history mode opens a new Copilot chat that gets the same answer.
+// The real reset time is not known ("available again tomorrow"), so this only
+// absorbs retries; after it lapses one request goes through and finds out.
+const QUOTA_HOLD_MS = 10 * 60 * 1000;
+
 function createServer(driver) {
+  const quotaExhaustedAt = new Map();   // tone -> { at: ms, message }
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const route = url.pathname;
@@ -282,6 +290,7 @@ function createServer(driver) {
         chathub: Boolean(socket),
         licenseType: licence ? decodeURIComponent(licence[1]) : null,
         agent: agent ? decodeURIComponent(agent[1]) : null,
+        metering: driver ? (driver.metering || null) : null,
       });
     }
 
@@ -397,6 +406,15 @@ function createServer(driver) {
           code: 'model_gated',
         } });
       }
+      const exhausted = quotaExhaustedAt.get(tone);
+      if (exhausted && Date.now() - exhausted.at < QUOTA_HOLD_MS) {
+        console.log(`[server] refusing: ${tone} quota exhausted ${Math.round((Date.now() - exhausted.at) / 1000)}s ago, not asking Copilot again yet`);
+        return json(res, 429, { error: {
+          message: `${exhausted.message} (cached; pick another model or wait)`,
+          type: 'insufficient_quota',
+          code: 'model_quota_exhausted',
+        } });
+      }
       const { uris, skippedRemote } = extractImages(body);
       const notice = skippedRemote
         ? `[note: skipped ${skippedRemote} remote image URL(s); attach as a base64 data: URI instead]\n`
@@ -413,16 +431,31 @@ function createServer(driver) {
           Connection: 'keep-alive',
           'X-Device': tone,
         };
+        // Reasoning lines are held back until the first answer text. Copilot
+        // sends a progress line ("Making it happen…") before nearly every
+        // answer, including the quota refusal, so writing it at once committed
+        // the 200 before the failure was known [observed 2026-11-30].
+        const heldReasoning = [];
         try {
           for await (const ev of driver.prompt(prompt, { tone, images: uris, ...promptOptions })) {
+            if (!res.headersSent && ev.kind === 'reasoning') {
+              heldReasoning.push(ev.value);
+              continue;
+            }
             if (!res.headersSent) {
               res.writeHead(200, sseHeaders);
               if (notice) res.write(sseChunk(notice, tone, { reasoning: true }));
+              for (const line of heldReasoning) res.write(sseChunk(line, tone, { reasoning: true }));
             }
             res.write(sseChunk(ev.value, tone, { reasoning: ev.kind === 'reasoning' }));
           }
         } catch (e) {
           if (promptOptions.fresh) recordApiChat(driver, tone);
+          if (e.code === 'ModelQuotaExhausted') quotaExhaustedAt.set(tone, { at: Date.now(), message: e.message });
+          if (!res.headersSent && e.code === 'ModelQuotaExhausted') {
+            console.log(`[server] ERROR: ${tone} quota exhausted, answering 429: ${e.message}`);
+            return json(res, 429, { error: { message: e.message, type: 'insufficient_quota', code: 'model_quota_exhausted' } });
+          }
           if (!res.headersSent) {
             console.log(`[server] ERROR: streamed turn failed before any output, answering 502: ${e.message}`);
             return json(res, 502, { error: { message: e.message, type: 'upstream_error' } });
@@ -436,6 +469,7 @@ function createServer(driver) {
         if (!res.headersSent) {
           res.writeHead(200, sseHeaders);
           if (notice) res.write(sseChunk(notice, tone, { reasoning: true }));
+          for (const line of heldReasoning) res.write(sseChunk(line, tone, { reasoning: true }));
         }
         if (promptOptions.fresh) recordApiChat(driver, tone);
         res.write(sseChunk('', tone, { done: true }));
@@ -456,8 +490,13 @@ function createServer(driver) {
           choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
         });
       } catch (e) {
-        console.log(`[server] ERROR: turn failed, answering 502: ${e.message}`);
         if (promptOptions.fresh) recordApiChat(driver, tone);
+        if (e.code === 'ModelQuotaExhausted') {
+          quotaExhaustedAt.set(tone, { at: Date.now(), message: e.message });
+          console.log(`[server] ERROR: ${tone} quota exhausted, answering 429: ${e.message}`);
+          return json(res, 429, { error: { message: e.message, type: 'insufficient_quota', code: 'model_quota_exhausted' } });
+        }
+        console.log(`[server] ERROR: turn failed, answering 502: ${e.message}`);
         return json(res, 502, { error: { message: e.message } });
       }
     }
