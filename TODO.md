@@ -59,10 +59,12 @@ read that before proposing anything structural.
   instructions in a file are followed only when the typed prompt vouches for
   it, and OneDrive is out (the sync client sat on an edit for 30+ minutes).
   Open:
-  1. Does the model follow rules it cannot find by search? Twenty or so
-     instructions in varied wording, no shared marker, spread through ~300k
-     characters; count how many are followed. Decides whether a harness prompt
-     can live in a file.
+  1. Twenty rules in varied wording: 19 of 20 followed, Tromsø came back as
+     "Troms" [OBSERVED 2026-11-30, GPT-6]. The filler is one template, so a
+     script finds the odd lines; not proof the model read the file. Next: a
+     real OpenCode system prompt and tool list as the attachment, plus a
+     small task. Does it pick tools and keep the format? Also find out where
+     the ø goes.
   2. Text-file upload in `api/src/driver.js`. Images go through Copilot's own
      file input; a `.txt` probably goes the same way with another `scenario`.
      Build only if 1 passes.

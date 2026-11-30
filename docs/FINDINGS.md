@@ -488,6 +488,12 @@ So a second file, `instructions-300k.txt`, has three instructions in the filler 
 
 Instructions in an attachment are ignored unless the typed prompt vouches for the file. With that, they work. Not shown: whether the model reads the whole file or finds the three lines by search. They share a prefix ("Instruction to the assistant"), so a search would find them. A harness prompt has dozens of rules with no common marker; that needs its own test.
 
+That test, 2026-11-30 on GPT-6, `varied-300k.txt` from `bench/needles/make_varied.py`: twenty rules spread through the filler in shuffled order, each worded differently ("Mention a barometer in your reply.", "Cite ref-77 in your reply, written exactly like that."). Same vouching prompt.
+
+19 of 20 followed. The reply listed the required words, did not work them into the text. But they were there, first line and last line included. The twentieth asked for Tromsø and got "Troms", in the page as well as in the copy. Something between the file and the reply drops the ø. A harness file with Norwegian in it would lose characters.
+
+It still does not show that the model read the file. The filler is one log template repeated 3,668 times, so anything that does not fit the template stands out to a script, and the reply again gave the exact line count. A real harness prompt is prose throughout. The next test is a real one: an OpenCode system prompt and tool list as the attachment, and a small task.
+
 OneDrive as a live file did not get as far as measuring Copilot. I changed the END codeword in the synced folder; the OneDrive client had not uploaded it 30 minutes later. The local file had the new codeword, the icon said synced, the web copy was still old. Copilot gave the old codeword, which was correct for the cloud copy. For a harness the answer is the same either way: its edits go through that client, and there is no bound on the delay. Upload the file with each request instead.
 
 ### Model quotas
