@@ -61,10 +61,9 @@ read that before proposing anything structural.
   Open:
   1. Twenty rules in varied wording: 19 of 20 followed, Tromsø came back as
      "Troms" [OBSERVED 2026-11-30, GPT-6]. The filler is one template, so a
-     script finds the odd lines; not proof the model read the file. Next: a
-     real OpenCode system prompt and tool list as the attachment, plus a
-     small task. Does it pick tools and keep the format? Also find out where
-     the ø goes.
+     script finds the odd lines; not proof the model read the file. Find out
+     where the ø goes. Not needed for OpenCode: its prompt is ~43k characters
+     and fits the composer (FINDINGS.md, "OpenCode's prompt, sent as text").
   2. Text-file upload in `api/src/driver.js`. Images go through Copilot's own
      file input; a `.txt` probably goes the same way with another `scenario`.
      Build only if 1 passes.

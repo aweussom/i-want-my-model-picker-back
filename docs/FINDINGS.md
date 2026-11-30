@@ -496,6 +496,20 @@ It still does not show that the model read the file. The filler is one log templ
 
 OneDrive as a live file did not get as far as measuring Copilot. I changed the END codeword in the synced folder; the OneDrive client had not uploaded it 30 minutes later. The local file had the new codeword, the icon said synced, the web copy was still old. Copilot gave the old codeword, which was correct for the cloud copy. For a harness the answer is the same either way: its edits go through that client, and there is no bound on the delay. Upload the file with each request instead.
 
+### OpenCode's prompt, sent as text
+
+Measured 2026-11-30 with OpenCode v2.4.3. I pointed it at a loopback stub that saves the request body, in a project with one buggy function and its test. The real turn carries a 29,246-character system prompt and 12 tools (`edit`, `glob`, `grep`, `question`, `read`, `shell`, `skill`, `subagent`, `webfetch`, `websearch`, `write`, `execute`) whose JSON schemas come to 14,118 characters. About 43k together, so it fits the 128,000-character composer with room for history. The attachment channel is not needed for OpenCode. The system prompt also pulls in `~/.claude/CLAUDE.md` and the Claude Code skill list, so a capture of it holds personal instructions and stays out of the repo.
+
+Sent through this API on GPT-6, with the schemas and a fenced `tool_call` JSON format added to the prompt:
+
+1. Tools described as tools, format appended to the system prompt: "I can't access the OpenCode workspace from this session." Asked for the files to be pasted.
+2. Same, format moved last, "you DO have access, never say you cannot": the same refusal, nearly word for word.
+3. Described as a reply format parsed by a program, like an edit format, and one `read` call with its result already in the history: an `edit` call with the right fix and a `shell` call to run the tests. Arguments matched the schemas, nothing unknown, nothing missing.
+
+The M365 framing seems to read "tools" as Copilot's own tool list, which does not include ours. aider never hits this because it asks for an output format, not for access. I ran both calls (pytest is not installed, so the shell call failed) and sent the results back; the model then wrote a short final answer saying the fix was in and the tests were not verified. It did not try `python -m unittest`, which the test file uses.
+
+One run per framing. A bridge needs the reply-format framing and probably a primed first exchange.
+
 ### Model quotas
 
 Seen 2026-11-30, on the work tenant. The sixth aider bench run of the morning ended with this as the model's answer:
