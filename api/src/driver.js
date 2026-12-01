@@ -720,6 +720,12 @@ class CopilotDriver {
           this.metering = { at: new Date().toISOString(), meters: item.throttling.metering };
         }
         const result = item.result || {};
+        // Which model Copilot says answered, from its own frame. The menu label
+        // "GPT-6" does not say whether that is Sol, Luna or Auto routing, and
+        // Microsoft documents a fallback to Auto once a quota runs out.
+        this.lastTurn = { at: new Date().toISOString(), value: result.value || null,
+          modelId: result.modelId || null, creditScenario: result.creditScenario || null };
+        console.log(`[driver] turn result: ${result.value || '?'} modelId=${result.modelId || '-'} creditScenario=${result.creditScenario || '-'}`);
         // A failed turn still carries a bot message: Copilot's explanation, e.g.
         // "You've used today's GPT 6.2 Sol access. You are now using Auto."
         // with result OutOfCredits / ModelQuotaExhausted [observed 2026-11-30].
@@ -1038,6 +1044,20 @@ class CopilotDriver {
           sendsBefore,
         );
         if (sent) break;
+        // Enter was sometimes swallowed: on 2026-12-01 the screenshot showed
+        // the whole prompt still in the composer, Send enabled, no frame, in
+        // 7 of 9 sends one morning and 1 of 7 that afternoon. A sent prompt
+        // clears the composer, so text still there means it never went and a
+        // second Enter cannot send twice.
+        if (i === 12 || i === 32) {
+          let left = '';
+          try { left = (await composer.innerText()).trim(); } catch { /* composer replaced: it was sent */ }
+          if (left.length > 0) {
+            console.log(`[driver] no chat frame ${i / 4}s after Enter and ${left.length} characters still in the composer; pressing Enter again`);
+            await composer.focus();
+            await this.page.keyboard.press('Enter');
+          }
+        }
         await this.page.waitForTimeout(250);
       }
       if (!sent) {
@@ -1049,6 +1069,17 @@ class CopilotDriver {
               + 'prompt was never sent. Show the browser and answer the box.'
             : 'Copilot wants human verification; answer the box in the browser. '
               + 'The prompt was never sent.');
+        }
+        // 7 of 9 sends failed here on 2026-12-01 after a clean day before;
+        // the page at this moment is the only evidence of why. captures/ is
+        // gitignored: the screenshot can show chat titles.
+        const shot = path.join(__dirname, '..', '..', 'captures', `no-frame-${Date.now()}.png`);
+        try {
+          fsSync.mkdirSync(path.dirname(shot), { recursive: true });
+          await this.page.screenshot({ path: shot, fullPage: true });
+          console.log(`[driver] no chat frame: page screenshot in ${shot}`);
+        } catch (e) {
+          console.log(`[driver] no chat frame, and the screenshot failed too: ${e.message}`);
         }
         throw new Error(
           'userscript saw no chat frame within 15s of Enter. Either the prompt was '

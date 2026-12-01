@@ -291,6 +291,10 @@ function createServer(driver) {
         licenseType: licence ? decodeURIComponent(licence[1]) : null,
         agent: agent ? decodeURIComponent(agent[1]) : null,
         metering: driver ? (driver.metering || null) : null,
+        lastTurn: driver ? (driver.lastTurn || null) : null,
+        // The tool bridge sends the whole history on every request and refuses
+        // to start unless this says "full".
+        history: process.env.COPILOT_HISTORY === 'full' ? 'full' : 'last-message',
       });
     }
 

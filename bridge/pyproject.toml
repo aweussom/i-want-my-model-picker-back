@@ -1,0 +1,15 @@
+[project]
+name = "copilot-tool-bridge"
+version = "0.1.0"
+description = "OpenAI-shaped tool calling in front of the M365 Copilot API in ../api"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "flask>=3.1",
+    "jsonschema>=4.23",
+    "requests>=2.32",
+]
+
+[tool.uv]
+# Scripts, not a package: `uv run bridge.py` from this directory.
+package = false
