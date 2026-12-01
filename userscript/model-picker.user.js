@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         i want my model picker back (overlay)
 // @namespace    https://github.com/aweussom/i-want-my-model-picker-back
-// @version      20261125-225004
+// @version      20261201-105438
 // @description  Forces the best GPT reasoning model on every M365 Copilot chat message, whatever Microsoft's picker says. No interaction needed.
 // @match        https://m365.cloud.microsoft/*
 // @match        https://copilot.cloud.microsoft/*
@@ -39,7 +39,7 @@
   "use strict";
 
   // Keep in step with @version above; both are stamped by the same edit.
-  const VERSION = "20261125-225004";
+  const VERSION = "20261201-105438";
   const TAG = "[model-picker-overlay]";
   // New key on purpose: the earlier dropdown version stored explicit picks
   // under "mpo.tone", and an old pick must not pin a browser below "best".
@@ -240,11 +240,29 @@
     badge.style.background = alarm ? "rgba(170,20,20,0.92)" : "rgba(20,20,24,0.75)";
   }
 
+  // A fetch made right at page start can get a slimmer page without the agent
+  // section: on a fresh Edge on macOS the first fetch returned 466455 chars and
+  // no "bizchat-as-gpt-scenario", while the same fetch a little later returned
+  // 521448 chars with the menu in it [OBSERVED 2026-12-01]. So a failed read is
+  // retried after these delays (ms) before giving up for this page load.
+  const MENU_RETRY_DELAYS = [5000, 15000, 45000];
+
+  function retryMenuLater(attempt) {
+    const delay = MENU_RETRY_DELAYS[attempt - 1];
+    if (delay === undefined) {
+      console.error(TAG, `menu read gave up after ${attempt} attempts; best stays ${bestTone() || "UNKNOWN"} (menu from ${menuFrom}). window.__mpo.reloadMenu() tries again.`);
+      return;
+    }
+    console.warn(TAG, `menu read attempt ${attempt} failed; retrying in ${delay / 1000}s`);
+    setTimeout(() => loadMenu(attempt + 1), delay);
+  }
+
   // Fetch our own page and read the menu out of the raw HTML. Runs once per page
-  // load. On failure the previous menu (cached or none) stays, and it says so.
-  async function loadMenu() {
+  // load, retried on failure (see MENU_RETRY_DELAYS). On failure the previous
+  // menu (cached or none) stays, and it says so.
+  async function loadMenu(attempt = 1) {
     const where = location.pathname;
-    console.info(TAG, `reading the model menu: fetching ${where} for its server-rendered ${METADATA_KEY}, expecting a "${MENU_GROUP}" group`);
+    console.info(TAG, `reading the model menu (attempt ${attempt}): fetching ${where} for its server-rendered ${METADATA_KEY}, expecting a "${MENU_GROUP}" group`);
     let html;
     try {
       const res = await fetch(where, { credentials: "include" });
@@ -255,6 +273,7 @@
     } catch (err) {
       console.error(TAG, `menu fetch failed: ${err.message}; best stays ${bestTone() || "UNKNOWN"} (menu from ${menuFrom})`);
       renderBadge();
+      retryMenuLater(attempt);
       return;
     }
     let items;
@@ -263,6 +282,7 @@
     } catch (err) {
       console.error(TAG, `menu not readable from ${html.length} chars of HTML: ${err.message}; best stays ${bestTone() || "UNKNOWN"} (menu from ${menuFrom})`);
       renderBadge();
+      retryMenuLater(attempt);
       return;
     }
     const previous = bestTone();
@@ -307,7 +327,7 @@
       return menuFrom;
     },
     reloadMenu() {
-      return loadMenu();
+      return loadMenu(MENU_RETRY_DELAYS.length + 1); // one try, no retries
     },
     get sendCount() {
       return sendCount;
@@ -426,15 +446,29 @@
     return true;
   }
 
-  if (location.pathname.startsWith("/chat")) {
+  // The menu is read once per page load, on a chat page. Landing on the M365
+  // home page and clicking into Copilot reaches /chat by SPA navigation, with no
+  // reload, so the poll below also starts the read when /chat shows up later.
+  // On a browser with a cached menu this went unnoticed; on a fresh one (no
+  // cache) the badge stayed red [OBSERVED 2026-12-01, new Edge on macOS].
+  let menuRequested = false;
+  function loadMenuOnChatPage() {
+    if (menuRequested || !location.pathname.startsWith("/chat")) {
+      return;
+    }
+    menuRequested = true;
     loadMenu();
-  } else {
-    console.info(TAG, `not a chat page (${location.pathname}); menu not read`);
+  }
+
+  loadMenuOnChatPage();
+  if (!menuRequested) {
+    console.info(TAG, `not a chat page (${location.pathname}); menu read waits until the page reaches /chat`);
   }
 
   // document-start means no body yet. Poll until there is one; the SPA may also
   // replace body contents, so re-mount if the badge disappears.
   setInterval(() => {
+    loadMenuOnChatPage();
     if (document.getElementById("mpo-badge")) {
       return;
     }
