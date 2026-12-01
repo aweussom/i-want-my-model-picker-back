@@ -1,4 +1,4 @@
-# Runbook: aider on Copilot
+# Runbook: aider and OpenCode on Copilot
 
 How I run aider against a Copilot work account through the API in `api/`. The API drives a signed-in browser and passes each request to Copilot as a new chat. Aider sees an OpenAI-compatible endpoint and does not know the difference.
 
@@ -97,3 +97,49 @@ When the menu changes, use the new name from `/v1/models` in `--model` and add a
   ```
 
 - A running server keeps the code it started with. After pulling, restart it. A server started before 6.2 support answered with GPT-5.6 while aider asked for 6.2. It would now refuse the name, but restart anyway.
+
+## OpenCode through the bridge
+
+M365 Copilot has no tool calling. `bridge/bridge.py` sits in front of the API and fakes it: the tools from the request go into the prompt as a reply format, the model answers with fenced `tool_call` blocks of JSON, and the bridge hands them to OpenCode as ordinary `tool_calls`. Each call is checked against the tool's JSON schema. A reply with a broken call goes back to the model with the errors listed, at most twice. Then the request fails with an error. It does not run half a reply.
+
+I measured this 2026-12-01, one run, OpenCode v2.4.3 on `Gpt_6_Sol_Chat`. The task: a one-function bug with its unittest. OpenCode read the file, found the test, read it, edited the function, ran the tests (2 of 2 passed) and wrote a short summary. 5 turns, 3 minutes. One small task. Not a measure of anything bigger.
+
+Start the API as above, with `COPILOT_HISTORY=full`. The bridge checks `/health` and refuses to start in any other mode. Then, from `bridge/`:
+
+```powershell
+$env:BRIDGE_TOKEN = '<some random string>'
+uv run bridge.py
+```
+
+It listens on `127.0.0.1:8792`, loopback only, and answers 401 without the token. The token matters here, not for aider: the bridge hands out shell commands that OpenCode runs on this machine.
+
+`opencode.jsonc` in the project:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "m365": {
+      "name": "M365 Copilot via bridge",
+      "env": ["BRIDGE_TOKEN"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:8792/v1" },
+      "models": { "Gpt_6_Sol_Chat": { "name": "GPT-6 (M365 Copilot)" } }
+    }
+  }
+}
+```
+
+Then, in the same shell, so OpenCode sees `BRIDGE_TOKEN`:
+
+```powershell
+opencode run -m m365/Gpt_6_Sol_Chat "<task>"
+```
+
+Things to know:
+
+- Every request is a new Copilot chat with the whole history in it, same as for aider. A task with many tool round trips grows the prompt every turn. OpenCode's system prompt and tool schemas alone are about 45k of the 128k characters. Resuming the Copilot chat instead is in TODO.md.
+- Told it had tools, GPT-6 answered that it could not access the workspace. Told its reply is parsed by a program, it wrote the calls. The bridge uses the second wording. After tool results it still slid back to "the repository is not accessible" in 3 of 4 tries. A line after the results saying to continue in the reply format fixed it in 3 of 3. Small samples.
+- Fenced JSON, not XML tags: Copilot HTML-escapes tags on the way in.
+- `BRIDGE_DUMP=<dir>` writes every prompt and reply the bridge sends and gets. The prompts contain OpenCode's system prompt, including your global `CLAUDE.md` and skill list if you have them. Keep that directory out of any repo.
+- Tests: `uv run python -m unittest discover -s tests` from `bridge/`. They use a fake API, no browser.
