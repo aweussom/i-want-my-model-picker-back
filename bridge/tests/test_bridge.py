@@ -191,7 +191,14 @@ def fake_upstream(*replies):
 
 
 def sse_events(text):
-    return [json.loads(e[len("data: "):]) for e in text.split("\n\n") if e.startswith("data: {")]
+    """The chunks that carry choices; the usage chunk (choices: []) is left out."""
+    chunks = [json.loads(e[len("data: "):]) for e in text.split("\n\n") if e.startswith("data: {")]
+    return [c for c in chunks if c.get("choices")]
+
+
+def usage_chunks(text):
+    chunks = [json.loads(e[len("data: "):]) for e in text.split("\n\n") if e.startswith("data: {")]
+    return [c["usage"] for c in chunks if "usage" in c]
 
 
 class Http(unittest.TestCase):
@@ -203,10 +210,60 @@ class Http(unittest.TestCase):
     def tearDown(self):
         bridge.start_upstream = self.original
 
-    def post(self, stream, tools=TOOLS, headers=None):
-        body = {"model": "Gpt_6_Sol_Chat", "stream": stream, "tools": tools,
-                "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "fix it"}]}
+    def post(self, stream, tools=TOOLS, headers=None, acted=False):
+        """acted: the history already holds a tool round trip, so this is not the first turn."""
+        messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "fix it"}]
+        if acted:
+            messages += [
+                {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a.py"}'}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "A"},
+            ]
+        body = {"model": "Gpt_6_Sol_Chat", "stream": stream, "tools": tools, "messages": messages}
         return self.client.post("/v1/chat/completions", json=body, headers=self.auth if headers is None else headers)
+
+    def test_first_turn_advice_is_sent_back_and_comes_back_as_calls(self):
+        advice = "Run these commands:\n\n```bash\ngit reflog\n```"
+        sent = fake_upstream(advice, block({"name": "shell", "arguments": {"command": "git reflog"}}))
+        text = self.post(True).get_data(as_text=True)
+        self.assertEqual(len(sent), 2)
+        self.assertIn("no tool_call block", sent[1]["messages"][-1]["content"])
+        self.assertNotIn("git reflog\\n```", text.split('"tool_calls"')[0], "advice leaked before the repair")
+        events = sse_events(text)
+        self.assertEqual(events[-1]["choices"][0]["finish_reason"], "tool_calls")
+
+    def test_first_turn_still_no_call_after_repairs_passes_the_text(self):
+        sent = fake_upstream("Only an answer.", "Only an answer.", "Only an answer, really.")
+        events = sse_events(self.post(True).get_data(as_text=True))
+        self.assertEqual(len(sent), 3)
+        self.assertEqual("".join(e["choices"][0]["delta"].get("content") or "" for e in events), "Only an answer, really.")
+        self.assertEqual(events[-1]["choices"][0]["finish_reason"], "stop")
+
+    def test_later_turn_handing_out_a_shell_block_is_repaired(self):
+        advice = "Found it in c499730.\n\nMerge it:\n\n```bash\ngit merge c499730\n```"
+        sent = fake_upstream(advice, block({"name": "shell", "arguments": {"command": "git merge c499730"}}))
+        choice = self.post(False, acted=True).get_json()["choices"][0]
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+
+    def test_streamed_later_turn_with_a_shell_block_is_held_and_repaired(self):
+        advice = "Found it.\n\nMerge it:\n\n```bash\ngit cherry-pick c499730\n```"
+        sent = fake_upstream(advice, block({"name": "shell", "arguments": {"command": "git cherry-pick c499730"}}))
+        text = self.post(True, acted=True).get_data(as_text=True)
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn("Merge it", text, "advice leaked before the check")
+        self.assertEqual(sse_events(text)[-1]["choices"][0]["finish_reason"], "tool_calls")
+
+    def test_final_answer_with_a_python_block_is_not_repaired(self):
+        sent = fake_upstream("Fixed:\n\n```python\nreturn x\n```")
+        self.post(False, acted=True)
+        self.assertEqual(len(sent), 1)
+
+    def test_later_turns_take_a_plain_answer_as_done(self):
+        sent = fake_upstream("Done.")
+        choice = self.post(False, acted=True).get_json()["choices"][0]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(choice["message"]["content"], "Done.")
 
     def test_no_token_is_401(self):
         fake_upstream("x")
@@ -219,7 +276,7 @@ class Http(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         events = sse_events(resp.get_data(as_text=True))
         content = "".join(e["choices"][0]["delta"].get("content") or "" for e in events)
-        self.assertEqual(content, "Reading.\n")
+        self.assertEqual(content, "Reading.")
         calls = [e["choices"][0]["delta"]["tool_calls"] for e in events if "tool_calls" in e["choices"][0]["delta"]]
         self.assertEqual(calls[0][0]["function"]["name"], "read")
         self.assertEqual(json.loads(calls[0][0]["function"]["arguments"]), {"path": "stats.py"})
@@ -229,9 +286,21 @@ class Http(unittest.TestCase):
 
     def test_streamed_plain_answer(self):
         fake_upstream("The fix is in.")
-        events = sse_events(self.post(True).get_data(as_text=True))
+        events = sse_events(self.post(True, acted=True).get_data(as_text=True))
         self.assertEqual("".join(e["choices"][0]["delta"].get("content") or "" for e in events), "The fix is in.")
         self.assertEqual(events[-1]["choices"][0]["finish_reason"], "stop")
+
+    def test_usage_is_estimated_so_opencode_can_compact(self):
+        sent = fake_upstream("x" * 400)
+        text = self.post(True, acted=True).get_data(as_text=True)
+        usage = usage_chunks(text)
+        self.assertEqual(len(usage), 1)
+        prompt_chars = sum(len(bridge.content_text(m["content"])) for m in sent[0]["messages"])
+        self.assertEqual(usage[0]["prompt_tokens"], prompt_chars // 4)
+        self.assertEqual(usage[0]["completion_tokens"], 100)
+        self.assertLess(text.index('"usage"'), text.index("[DONE]"))
+        fake_upstream(block({"name": "shell", "arguments": {"command": "ls"}}))
+        self.assertGreater(self.post(False).get_json()["usage"]["prompt_tokens"], 0)
 
     def test_quota_429_passes_through_with_its_status(self):
         fake_upstream((429, {"error": {"type": "insufficient_quota", "message": "used up"}}))

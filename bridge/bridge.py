@@ -71,6 +71,10 @@ Your reply is parsed by a program, like an edit format. Each action you want tak
 
 """
 
+NO_CALL_PROBLEM = ("the reply has no tool_call block, so nothing was done in the workspace and none of the "
+                   "commands you listed were run. Write the actions as tool_call blocks, for example the first "
+                   "command you listed as a call to the shell tool; the program runs them and sends back the output")
+
 RESULT_REMINDER = ("That is the program's output. Continue in the reply format: tool_call blocks for "
                    "the next actions, or a short final answer if the task is done.")
 
@@ -302,9 +306,11 @@ class ToolCallGate:
     chunk decides it.
     """
 
-    def __init__(self):
+    def __init__(self, hold_all=False):
+        # hold_all: the first turn of a task, where a reply without a call is
+        # sent back for repair, so none of it may reach the client yet.
         self.held = ""
-        self.holding = False
+        self.holding = hold_all
 
     def feed(self, text):
         self.held += text
@@ -450,23 +456,65 @@ def chat_completions():
         log.warning("refusing request: %s", e)
         return jsonify({"error": {"type": "invalid_request_error", "message": str(e)}}), 400
     payload = {"model": body.get("model"), "messages": messages, "stream": True}
-    log.info("request: model=%s, %d messages, %d tools, stream=%s; sending to the Node API, expecting text with tool_call blocks",
-             body.get("model"), len(messages), len(functions), bool(body.get("stream")))
+    require_call = bool(functions) and not agent_has_acted(body.get("messages") or [])
+    log.info("request: model=%s, %d messages, %d tools, stream=%s, first turn=%s; sending to the Node API, expecting text with tool_call blocks",
+             body.get("model"), len(messages), len(functions), bool(body.get("stream")), require_call)
     if body.get("stream"):
-        return stream_response(payload, functions, body.get("model"))
-    return json_response(payload, functions, body.get("model"))
+        return stream_response(payload, functions, body.get("model"), require_call)
+    return json_response(payload, functions, body.get("model"), require_call)
 
 
-def resolve_calls(payload, functions, reply):
+def agent_has_acted(messages):
+    """True once the history holds a tool call or a tool result."""
+    for m in messages:
+        if m.get("role") == "tool":
+            return True
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            return True
+    return False
+
+
+SHELL_FENCES = ("```bash", "```sh", "```shell", "```console", "```powershell", "```pwsh", "```cmd")
+
+
+def hands_commands_to_user(prose):
+    """True when a reply without calls carries a shell block: commands for someone else to run.
+
+    Why: after finding the lost commit in fix-git, GPT-6 wrote "Merge them into
+    master:" and a ```bash block with git merge, instead of the call, and the
+    task ended there [OBSERVED 2026-12-02, smoke 2]. A real final answer from
+    an agent rarely carries a shell block; when one does, it costs a repair turn.
+    """
+    lowered = prose.lower()
+    for fence in SHELL_FENCES:
+        if fence + "\n" in lowered or fence + "\r\n" in lowered:
+            return True
+    return False
+
+
+def resolve_calls(payload, functions, reply, require_call=False):
     """Parse a finished reply, repairing it up to MAX_REPAIRS times.
+
+    require_call: the first turn of a task. GPT-6 answered how-to tasks
+    ("please help me find them") with commands for the user to run, in 4 of
+    4 tries with Terminal-Bench's fix-git, whatever the reminder wording;
+    sent back once as "no tool_call block", it wrote the calls in 2 of 3
+    [OBSERVED 2026-12-02]. So on the first turn a reply with no call is a
+    problem to repair. After the repairs it is passed on as the answer, with
+    a warning: the request may really have been a question.
 
     Out: (prose, calls, error_body). error_body is set when the model still
     wrote broken calls after the repairs, or a repair turn itself failed.
     """
     prose, calls, problems = parse_reply(reply, functions)
+    if not calls and not problems and (require_call or hands_commands_to_user(prose)):
+        problems = [NO_CALL_PROBLEM]
     attempt = 0
     while problems:
         attempt += 1
+        if attempt > MAX_REPAIRS and problems == [NO_CALL_PROBLEM]:
+            log.warning("first turn: still no tool call after %d repairs; passing the text on as the answer", MAX_REPAIRS)
+            return prose, [], None
         if attempt > MAX_REPAIRS:
             log.error("giving up after %d repairs; last problems: %s", MAX_REPAIRS, problems)
             return prose, [], {"error": {"type": "tool_call_parse_error",
@@ -482,17 +530,37 @@ def resolve_calls(payload, functions, reply):
             log.error("repair turn failed upstream: %s %s", status, error_body)
             return prose, [], error_body
         prose, calls, problems = parse_reply(reply, functions)
+        if not calls and not problems and (require_call or hands_commands_to_user(prose)):
+            problems = [NO_CALL_PROBLEM]
     return prose, calls, None
 
 
-def json_response(payload, functions, model):
+def estimate_usage(payload, reply):
+    """Token counts guessed from characters, about 4 per token.
+
+    Why guess: Copilot reports no usage, and OpenCode decides when to compact
+    its history from the usage of the last response. With zeros it never
+    compacts, and the prompt grows until the composer's 128,000-character
+    limit refuses it. The guess only has to be in the right range for the
+    context limit set in the OpenCode provider config to bite in time.
+    """
+    prompt_chars = 0
+    for m in payload["messages"]:
+        prompt_chars += len(content_text(m.get("content")))
+    prompt_tokens = prompt_chars // 4
+    completion_tokens = len(reply) // 4
+    return {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens}
+
+
+def json_response(payload, functions, model, require_call=False):
     status, reply, error_body = collect_turn(payload)
     if status != 200:
         log.warning("Node API answered %s: %s", status, error_body)
         return jsonify(error_body), status
     prose, calls = reply, []
     if functions:
-        prose, calls, error_body = resolve_calls(payload, functions, reply)
+        prose, calls, error_body = resolve_calls(payload, functions, reply, require_call)
         if error_body:
             return jsonify(error_body), 502
     message = {"role": "assistant", "content": prose or None}
@@ -506,10 +574,11 @@ def json_response(payload, functions, model):
         message["content"] = ""
     log.info("answered: %d tool call(s) %s, %d characters of text", len(calls), [c["name"] for c in calls], len(prose))
     return jsonify({"id": "chatcmpl-" + uuid.uuid4().hex, "object": "chat.completion", "created": int(time.time()),
-                    "model": model, "choices": [{"index": 0, "message": message, "finish_reason": finish}]})
+                    "model": model, "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                    "usage": estimate_usage(payload, reply)})
 
 
-def stream_response(payload, functions, model):
+def stream_response(payload, functions, model, require_call=False):
     completion_id = "chatcmpl-" + uuid.uuid4().hex
     created = int(time.time())
     events = start_upstream(payload)
@@ -527,13 +596,20 @@ def stream_response(payload, functions, model):
                                       "model": model,
                                       "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}) + "\n\n"
 
+    def usage_frame(reply):
+        # OpenAI's shape for stream_options.include_usage: a last chunk with
+        # no choices. Sent always; a client that did not ask ignores it.
+        return "data: " + json.dumps({"id": completion_id, "object": "chat.completion.chunk", "created": created,
+                                      "model": model, "choices": [],
+                                      "usage": estimate_usage(payload, reply)}) + "\n\n"
+
     def error_event(message):
         return "data: " + json.dumps({"error": {"message": message, "type": "upstream_error"}}) + "\n\n"
 
     def wait_for_repairs(reply):
         """Run resolve_calls on a thread and send heartbeats until it returns."""
         holder = {}
-        worker = threading.Thread(target=lambda: holder.update(result=resolve_calls(payload, functions, reply)),
+        worker = threading.Thread(target=lambda: holder.update(result=resolve_calls(payload, functions, reply, require_call)),
                                   daemon=True, name="repair")
         worker.start()
         while worker.is_alive():
@@ -556,7 +632,11 @@ def stream_response(payload, functions, model):
                 log.warning("Node API answered %s after the 200 was sent: %s", status_event[1], message)
                 yield error_event(message)
                 return
-        gate = ToolCallGate() if functions else None
+        # Tool turns are held whole: whether a reply needs repair (no call on
+        # a first turn, a shell block for the user) is only known at its end.
+        # Streaming the text live let smoke 3's "git cherry-pick" advice out
+        # before the check could stop it [OBSERVED 2026-12-02].
+        gate = ToolCallGate(hold_all=True) if functions else None
         reply_parts = []
         last_out = time.monotonic()
         while True:
@@ -588,12 +668,10 @@ def stream_response(payload, functions, model):
                 yield frame({"content": ""})
                 last_out = time.monotonic()
 
-        if gate is None or OPENER not in gate.held:
-            if gate is not None and gate.held:
-                # A tail held as a possible opener that never became one.
-                yield frame({"content": gate.held})
+        if gate is None:
             log.info("answered: text only, %d characters", len("".join(reply_parts)))
             yield frame({}, "stop")
+            yield usage_frame("".join(reply_parts))
             yield "data: [DONE]\n\n"
             return
 
@@ -603,15 +681,20 @@ def stream_response(payload, functions, model):
             yield error_event(error_body["error"]["message"])
             return
         if not calls:
-            # A repair answered with plain text: send what was not sent yet.
-            log.info("answered after repair: text only, %d characters", len(prose))
+            # Held text only, nothing of it was sent yet.
+            log.info("answered: text only, %d characters", len(prose))
             yield frame({"content": prose})
             yield frame({}, "stop")
+            yield usage_frame(reply)
             yield "data: [DONE]\n\n"
             return
         log.info("answered: %d tool call(s) %s", len(calls), [c["name"] for c in calls])
+        if prose:
+            # The gate held everything, prose before the calls too.
+            yield frame({"content": prose})
         yield frame({"tool_calls": openai_tool_calls(calls)})
         yield frame({}, "tool_calls")
+        yield usage_frame(reply)
         yield "data: [DONE]\n\n"
 
     return Response(generate(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
