@@ -69,6 +69,9 @@ async function boot({ fetchImpl, stored = {}, pathname = '/chat' } = {}) {
   const storage = new Map(Object.entries(stored));
   const logs = [];
   const sent = [];
+  // Recorded, not run: the menu retry waits 5-45 s (813ebdc), and a spec
+  // that ran it would either hang or race the next check.
+  const timers = [];
   function FakeWebSocket(url) { this.url = url; }
   FakeWebSocket.prototype.send = function (data) { sent.push(data); };
   const log = (level) => (...args) => logs.push(`${level} ${args.map(String).join(' ')}`);
@@ -84,6 +87,7 @@ async function boot({ fetchImpl, stored = {}, pathname = '/chat' } = {}) {
     WebSocket: FakeWebSocket,
     document: { body: null, getElementById: () => null },
     setInterval: () => 0,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
   };
   ctx.window = ctx;
   vm.createContext(ctx);
@@ -94,7 +98,7 @@ async function boot({ fetchImpl, stored = {}, pathname = '/chat' } = {}) {
     ws.send(JSON.stringify({ type: 4, target: 'chat', arguments: [{ tone, text: 'hi' }] }) + RS);
     return JSON.parse(sent[sent.length - 1].split(RS)[0]).arguments[0].tone;
   };
-  return { mpo: ctx.__mpo, logs, storage, sendChat };
+  return { mpo: ctx.__mpo, logs, storage, sendChat, timers };
 }
 
 (async () => {
@@ -146,6 +150,19 @@ async function boot({ fetchImpl, stored = {}, pathname = '/chat' } = {}) {
     assert.equal(mpo.bestTone, 'Old_Best');
     assert.equal(sendChat('Magic'), 'Old_Best');
     assert.ok(logs.some((l) => l.startsWith('error') && l.includes('HTTP 503') && l.includes('cache 2026-11-25')), logs.join('\n'));
+  });
+  await check('failed menu read is retried at 5, 15, 45 s, then gives up loud', async () => {
+    let fetches = 0;
+    const { logs, timers } = await boot({
+      fetchImpl: async () => { fetches++; return { ok: false, status: 503, text: async () => '' }; },
+    });
+    for (let i = 0; i < 3; i++) {
+      timers[i].fn();
+      for (let j = 0; j < 5; j++) await new Promise((r) => setImmediate(r));
+    }
+    assert.deepEqual(timers.map((t) => t.ms), [5000, 15000, 45000]);
+    assert.equal(fetches, 4);
+    assert.ok(logs.some((l) => l.startsWith('error') && l.includes('gave up after 4 attempts')), logs.join('\n'));
   });
   await check('not a chat page: no fetch', async () => {
     let fetched = false;
