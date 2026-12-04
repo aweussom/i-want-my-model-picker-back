@@ -19,8 +19,10 @@
  * not touch anything it does not recognise as its own litter. --dry-run first.
  *
  * --api-chats matches on id, not title: Copilot titles those chats itself
- * ("Implement Duration String Parsing"), so no title pattern is safe. An id is
- * removed from the ledger only once its chat is gone from the sidebar.
+ * ("Implement Duration String Parsing"), so no title pattern is safe. It sends
+ * the web client's own DeleteConversation action per id instead of clicking the
+ * sidebar; an id leaves the ledger once the server accepts the delete and the
+ * chat is not in the sidebar after a reload. Exit 1 if any id is left.
  */
 
 const path = require('node:path');
@@ -82,16 +84,23 @@ async function deleteOne(page, conv, { byId = false } = {}) {
     return { ok: false, why: 'no delete item in menu' };
   }
 
-  // A confirmation dialog may follow.
+  // The confirmation is an alertdialog ("Vil du slette chatten?"). Scoped to
+  // it: an unscoped getByRole('button', 'Slett') hit some other button, and 113
+  // of 116 chats stayed (2026-12-02).
   await page.waitForTimeout(900);
+  const dialog = page.getByRole('alertdialog');
+  let confirmed = false;
   for (const label of DELETE_LABELS) {
-    const confirm = page.getByRole('button', { name: label, exact: false }).first();
-    try {
-      if ((await confirm.count()) && (await confirm.isVisible())) {
-        await confirm.click({ timeout: 4000 });
-        break;
-      }
-    } catch { /* no dialog, or already gone */ }
+    const confirm = dialog.getByRole('button', { name: label, exact: true }).first();
+    if ((await confirm.count()) && (await confirm.isVisible())) {
+      await confirm.click({ timeout: 4000 });
+      confirmed = true;
+      break;
+    }
+  }
+  if (!confirmed) {
+    try { await page.keyboard.press('Escape'); } catch { /* ignore */ }
+    return { ok: false, why: 'no confirm button in the alertdialog' };
   }
   await page.waitForTimeout(1200);
 
@@ -122,24 +131,66 @@ async function cleanupApiChats(dryRun) {
     return;
   }
 
+  // The web client's own delete: the confirm button posts this action to /chat.
+  // Sent directly it reaches chats the sidebar has not lazy-loaded (30 of 174
+  // were rendered on 2026-12-04). Without Accept: application/json the answer
+  // is the HTML page, 200 for any id. With it, lastConversationActionMetrics
+  // has isZeroConversationDelete: true for an id the server does not know.
+  // false is not proof of deletion (a second delete of the same id also said
+  // false), so the sidebar is checked again after a reload.
   const remaining = [];
-  let done = 0;
+  const accepted = [];
+  let unknown = 0;
   for (const id of ids) {
-    const r = await deleteOne(driver.page, { id }, { byId: true });
-    if (r.ok) {
-      done += 1;
-      console.log(`  deleted  ${id}  ${nameById.get(id) || ''}`);
+    const r = await driver.page.evaluate(async (cid) => {
+      const res = await fetch('/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ action: 'DeleteConversation', conversationId: cid }),
+      });
+      const text = await res.text();
+      let metrics = null;
+      try { metrics = JSON.parse(text).store.lastConversationActionMetrics || null; } catch { /* not JSON */ }
+      return { status: res.status, metrics, head: metrics ? '' : text.slice(0, 120) };
+    }, id);
+    if (r.status !== 200 || !r.metrics || r.metrics.statusCode !== 200) {
+      console.error(`  kept     ${id}  (DeleteConversation answered HTTP ${r.status}, metrics ${JSON.stringify(r.metrics)}, ${JSON.stringify(r.head)}; expected 200 with JSON metrics)`);
+      remaining.push(id);
       continue;
     }
-    // Not in the sidebar can mean already deleted by hand, or just scrolled out
-    // of the loaded list. Keep it in the ledger; a later run may reach it.
-    console.log(`  kept     ${id}  (${r.why})`);
+    if (r.metrics.isZeroConversationDelete === true) {
+      unknown += 1;
+      console.log(`  unknown  ${id}  (server does not know this id: already deleted, dropped from the ledger)`);
+      continue;
+    }
+    if (r.metrics.isZeroConversationDelete !== false) {
+      console.error(`  kept     ${id}  (no isZeroConversationDelete in the answer: ${JSON.stringify(r.metrics)})`);
+      remaining.push(id);
+      continue;
+    }
+    accepted.push(id);
+    console.log(`  deleted  ${id}  ${nameById.get(id) || ''}`);
+  }
+
+  console.log(`\nreloading to check the sidebar for any of the ${accepted.length} deleted ids`);
+  await driver.page.reload();
+  await driver.page.locator('a[href*="/chat/conversation/"]').first().waitFor({ timeout: 30000 })
+    .catch(() => console.log('  sidebar shows no conversations after reload'));
+  await driver.page.waitForTimeout(3000);
+  const after = await driver.listConversations({ limit: 500 });
+  const afterIds = new Set(after.map((c) => String(c.id).split('?')[0]));
+  const survivors = accepted.filter((id) => afterIds.has(id));
+  for (const id of survivors) {
+    console.error(`  STILL LISTED  ${id}  after DeleteConversation said it was done; kept in the ledger`);
     remaining.push(id);
   }
+
   const keptLines = entries.filter((e) => remaining.includes(e.id)).map((e) => JSON.stringify(e));
   fs.writeFileSync(API_CHATS_LEDGER, keptLines.length ? keptLines.join('\n') + '\n' : '');
-  console.log(`\ndeleted ${done} of ${ids.length}; ${remaining.length} left in the ledger`);
+  const deleted = accepted.length - survivors.length;
+  console.log(`\ndeleted ${deleted}, already gone ${unknown}, of ${ids.length}; ${remaining.length} left in the ledger`);
   await driver.close();
+  if (remaining.length) process.exitCode = 1;
 }
 
 (async () => {
