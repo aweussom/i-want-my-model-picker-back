@@ -75,11 +75,6 @@ read that before proposing anything structural.
   in `optionsSets`, and `UploadFile` takes a `scenario` field that was
   `UploadImage` for pictures. Something else presumably goes there.
 
-- Testing against a real account leaves litter. `src/cleanup-tests.js` deletes it
-  (`--dry-run` first). Deletion goes through the sidebar overflow menu, whose items
-  are localised: "Gi nytt navn", "Legg til i notatblokk", "Slett". Prefer a
-  throwaway prompt you can recognise later over "hi".
-
 - What does the server do with a named tone the account does not have? The API
   no longer discovers per-account tones, so a free consumer account (generic
   modes only, per TODONT.md) gets asked for `Gpt_5_6_Reasoning` too. A bogus tone
