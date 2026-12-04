@@ -1,0 +1,26 @@
+# Copied unchanged from ../cloud-and-local-coding-harness (05d29b5), so the results can be held against that repo's seats.
+# Fixed Terminal-Bench 2.1 subset for T-008. One task name per line; lines starting with # are comments.
+# Chosen by rule from the task metadata, 2026-11-28, before any model was run on it (except fix-git, the smoke task):
+#   agent timeout <= 900 s, memory <= 2048 MB, difficulty easy or medium,
+#   category in software-engineering, debugging, system-administration, file-operations, data-processing.
+# Dataset: terminal-bench/terminal-bench-2-1 as downloaded by `harbor datasets download` on 2026-11-28 (89 tasks).
+build-cython-ext
+build-pmars
+cobol-modernization
+db-wal-recovery
+extract-elf
+fix-git
+gcode-to-text
+git-leak-recovery
+git-multibranch
+headless-terminal
+kv-store-grpc
+log-summary-date-ranges
+multi-source-data-merger
+nginx-request-logging
+polyglot-c-py
+prove-plus-comm
+pypi-server
+regex-log
+sqlite-db-truncate
+sqlite-with-gcov
